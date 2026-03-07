@@ -40,8 +40,14 @@ extern "C" CUresult cuMemGetInfo(size_t* freeMem, size_t* totalMem);
 
 
 // NVIDIA GeForce RTX 2060 SUPER
-#define DO_THREADS 0
-#if DO_THREADS
+#define DO_SEQ     1
+#define DO_THREADS (3)
+#if DO_SEQ
+constexpr int sleep = 0;
+//constexpr int N = 50;
+constexpr int N = 51;   // 8GB * 1024 / 51 -> 160.62745[MB/ctx]
+//constexpr int N = 52; // CUDA_ERROR_OUT_OF_MEMORY   = 2
+#else
 constexpr int sleep = 250;
 //constexpr int N = 1;  //   80msec
 //constexpr int N = 5;  //  250msec
@@ -59,14 +65,13 @@ constexpr int N = 51; // with sleep
 //constexpr int N = 62; // 9100msec
 //constexpr int N = 63; // 9300msec
 //constexpr int N = 64; // failed
-#else
-constexpr int sleep = 0;
-constexpr int N = 51;   // 8GB * 1024 / 51 -> 160.62745[MB/ctx]
-//constexpr int N = 52; // CUDA_ERROR_OUT_OF_MEMORY   = 2
 #endif
 
-
+#if DO_THREADS
+CUcontext ctxs[N+(DO_THREADS-1)];
+#else
 CUcontext ctxs[N];
+#endif
 
 int init(int i) {
     CUresult res;
@@ -134,9 +139,48 @@ int main() {
     CUresult res;
 
     // 各スレッドの処理時間（ナノ秒）
-    std::vector<long long> durations_ns(N);
-
 #if DO_THREADS
+    std::vector<long long> durations_ns(N+(DO_THREADS-1));
+#else
+    std::vector<long long> durations_ns(N);
+#endif
+
+#if DO_SEQ
+#if DO_THREADS
+    for (int i = 0; i < (N+(DO_THREADS-1))/DO_THREADS; ++i) {
+        std::vector<std::thread> threads;
+        threads.reserve(DO_THREADS);
+        for (int t = 0; t < DO_THREADS; ++t) {
+            threads.emplace_back([i, t, &durations_ns]() {
+                auto start = std::chrono::steady_clock::now();
+
+                int result = init(i*DO_THREADS+t);
+                (void)result;
+
+                auto end = std::chrono::steady_clock::now();
+                auto diff = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
+
+                durations_ns[i*DO_THREADS+t] = diff;
+            });
+        }
+        for (auto &t : threads) {
+            t.join();
+        }
+    }
+#else
+    for (int i = 0; i < N; ++i) {
+        auto start = std::chrono::steady_clock::now();
+
+        int result = init(i);
+        (void)result;
+
+        auto end = std::chrono::steady_clock::now();
+        auto diff = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
+
+        durations_ns[i] = diff;
+    }
+#endif
+#else
     std::vector<std::thread> threads;
     threads.reserve(N);
 
@@ -155,20 +199,6 @@ int main() {
     }
     for (auto &t : threads) {
         t.join();
-    }
-#else
-    for (int i = 0; i < N; ++i) {
-        {
-            auto start = std::chrono::steady_clock::now();
-
-            int result = init(i);
-            (void)result;
-
-            auto end = std::chrono::steady_clock::now();
-            auto diff = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
-
-            durations_ns[i] = diff;
-        }
     }
 #endif
 
